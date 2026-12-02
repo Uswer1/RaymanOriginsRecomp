@@ -54,3 +54,5 @@ tools/native_renderer/vkrender
 tools/native_renderer/shaderprep
 android/app/src/main/assets/spirv/
 android/app/src/main/assets/launcher/
+# generated patch files for pull requests
+patches/
