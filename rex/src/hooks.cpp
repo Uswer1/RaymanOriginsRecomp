@@ -36,7 +36,7 @@ void RaymanAudioDump(PPCRegister& r4) {
 }
 
 // ---- Frame pacing ----
-// sub_826D41B8 is the game's D3D Present (the only path to VdSwap, see
+// sub_826D5E38 is the game's D3D Present (the only path to VdSwap, see
 // docs/PROGRESS.md section 7). Wrapping it gives the real game frame rate,
 // logged every 2 s: average FPS and the slowest frame.
 #include <rex/hook.h>
@@ -51,18 +51,18 @@ void RaymanAudioDump(PPCRegister& r4) {
 #define RAYMAN_LOG(...) (std::fprintf(stderr, __VA_ARGS__), std::fputc('\n', stderr))
 #endif
 
-REX_EXTERN(__imp__sub_826D41B8);
+REX_EXTERN(__imp__sub_826D5E38);
 void RaymanNativeCaptureFrame();     // native_capture.cpp
 void RaymanNativeRendererPresent();  // native_renderer.cpp
 void RaymanAutopilotFrame();         // autopilot.cpp
 void RaymanTouchGameRunning();       // android_touch.cpp
 
-REX_HOOK_RAW(sub_826D41B8) {
+REX_HOOK_RAW(sub_826D5E38) {
   using clock = std::chrono::steady_clock;
   static clock::time_point window_start = clock::now(), last = window_start;
   static int frames = 0;
   static double worst_ms = 0;
-  __imp__sub_826D41B8(ctx, base);
+  __imp__sub_826D5E38(ctx, base);
   // Frame limiter: the game's logic advances once per presented frame, so a
   // 120 Hz display (Galaxy S23, ProMotion Macs) would run it twice as fast.
   // RAYMAN_FPS_LIMIT overrides the default of 60 (0 disables it).

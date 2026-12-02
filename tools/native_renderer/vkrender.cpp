@@ -48,10 +48,13 @@ int main(int argc, char** argv) {
       only.insert(std::strtoul(p, &end, 10));
       p = *end ? end + 1 : end;
     }
+  std::set<uint64_t> shaderHashes;
   renderer.BeginFrame();
   for (size_t i = 0; i < dump.draws.size(); ++i) {
     const dv::Draw& d = dump.draws[i];
     if (!only.empty() && !only.count(i)) continue;
+    shaderHashes.insert(d.vs);
+    shaderHashes.insert(d.ps);
     native::DrawCall call{d.device.data(), d.entry, d.prim, d.a5, d.a6, d.a7, d.vs, d.ps, d.ibWord0, d.ibAddress};
     renderer.Draw(call);
   }
@@ -60,7 +63,27 @@ int main(int argc, char** argv) {
   for (size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255;
   dv::WriteTga(argv[3], renderer.width(), renderer.height(), rgba);
   auto& s = renderer.stats();
-  std::printf("%u draws, %u skipped, %u pipelines, %u textures -> %s\n", s.draws, s.skipped, s.pipelines,
-              s.textures, argv[3]);
+  std::printf("%u draws, %u skipped, %u pipelines, %u textures, %u fallback -> %s\n", s.draws, s.skipped,
+              s.pipelines, s.textures, s.fallbacks, argv[3]);
+  for (auto& [reason, count] : renderer.TakeSkipReasons()) std::printf("  skipped x%u: %s\n", count, reason.c_str());
+
+  // Shader coverage of this frame: which of its shaders have no compiled SPIR-V.
+  std::string spirvDir = argv[2];
+  if (!spirvDir.empty() && spirvDir.back() != '/' && spirvDir.back() != '\\') spirvDir += "/";
+  int missing = 0;
+  for (uint64_t hash : shaderHashes) {
+    char name[64];
+    std::snprintf(name, sizeof(name), "%016llX", (unsigned long long)hash);
+    auto have = [&](const char* suffix) {
+      std::ifstream probe(spirvDir + name + suffix + ".spv", std::ios::binary);
+      return probe.good();
+    };
+    bool vs = have("_vs"), ps = have("_ps");
+    if (!vs && !ps) {
+      ++missing;
+      std::printf("  shader without SPIR-V: %s\n", name);
+    }
+  }
+  std::printf("shaders in frame: %zu, without SPIR-V: %d\n", shaderHashes.size(), missing);
   return 0;
 }

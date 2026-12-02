@@ -66,7 +66,7 @@ struct ShaderInfo {
 };
 
 struct DrawKey {
-  int entry;          // 0 = DrawIndexed (826D7588), 1 = Draw (826D7170), 2 = DrawVerticesUP (826D7128)
+  int entry;          // 0 = DrawIndexed (826D9208), 1 = Draw (826D8DF0), 2 = DrawVerticesUP (826D8DA8)
   uint32_t primitive;
   uint64_t vs, ps;
   bool operator<(const DrawKey& o) const {
@@ -365,53 +365,56 @@ void RaymanNativeCaptureFrame() {
   g_unknownShaderDraws = 0;
 }
 
-REX_EXTERN(__imp__sub_826CD850);  // CreateVertexShader(function) -> shader
-REX_EXTERN(__imp__sub_826CD668);  // CreatePixelShader(function) -> shader
-REX_EXTERN(__imp__sub_826D7588);  // DrawIndexed
-REX_EXTERN(__imp__sub_826D7170);  // Draw
-REX_EXTERN(__imp__sub_826D7128);  // DrawVerticesUP(prim, vertexCount, data, stride)
-REX_EXTERN(__imp__sub_826D9588);  // Resolve
-REX_EXTERN(__imp__sub_826D6B98);  // Clear
+// D3D9 entry points, re-mapped for this dump: the XDK's D3D9 library is the
+// same code in both builds, so every address is the PT-BR one shifted by
+// +0x1C80 (verified: all seven land exactly on .pdata function starts here).
+REX_EXTERN(__imp__sub_826CF4D0);  // CreateVertexShader(function) -> shader
+REX_EXTERN(__imp__sub_826CF2E8);  // CreatePixelShader(function) -> shader
+REX_EXTERN(__imp__sub_826D9208);  // DrawIndexed
+REX_EXTERN(__imp__sub_826D8DF0);  // Draw
+REX_EXTERN(__imp__sub_826D8DA8);  // DrawVerticesUP(prim, vertexCount, data, stride)
+REX_EXTERN(__imp__sub_826DB208);  // Resolve
+REX_EXTERN(__imp__sub_826D8818);  // Clear
 
-REX_HOOK_RAW(sub_826CD850) {
+REX_HOOK_RAW(sub_826CF4D0) {
   uint32_t function = ctx.r3.u32;
-  __imp__sub_826CD850(ctx, base);
+  __imp__sub_826CF4D0(ctx, base);
   if (Enabled()) {
     RecordShader(ctx.r3.u32, function, true);
   }
 }
 
-REX_HOOK_RAW(sub_826CD668) {
+REX_HOOK_RAW(sub_826CF2E8) {
   uint32_t function = ctx.r3.u32;
-  __imp__sub_826CD668(ctx, base);
+  __imp__sub_826CF2E8(ctx, base);
   if (Enabled()) {
     RecordShader(ctx.r3.u32, function, false);
   }
 }
 
-REX_HOOK_RAW(sub_826D7588) {
+REX_HOOK_RAW(sub_826D9208) {
   if (Enabled()) {
     RecordDraw(0, ctx);
   }
   uint32_t device = ctx.r3.u32;
-  __imp__sub_826D7588(ctx, base);
+  __imp__sub_826D9208(ctx, base);
   if (Enabled()) LogVertexFetches(device);
 }
 
-REX_HOOK_RAW(sub_826D7170) {
+REX_HOOK_RAW(sub_826D8DF0) {
   if (Enabled()) {
     RecordDraw(1, ctx);
   }
-  __imp__sub_826D7170(ctx, base);
+  __imp__sub_826D8DF0(ctx, base);
 }
 
 // Not BeginVertices (826D6C68): it only reserves command-buffer space, and the
 // caller copies the vertices after it returns. The public wrapper has them.
-REX_HOOK_RAW(sub_826D7128) {
+REX_HOOK_RAW(sub_826D8DA8) {
   if (Enabled()) {
     RecordDraw(2, ctx);
   }
-  __imp__sub_826D7128(ctx, base);
+  __imp__sub_826D8DA8(ctx, base);
 }
 
 // Render-target traffic, logged with RAYMAN_NATIVE_CAPTURE (frames multiple of 120).
@@ -425,7 +428,7 @@ REX_HOOK_RAW(sub_826D7128) {
 // RB_COLOR_INFO at device + 0x2880 / 0x2884.
 constexpr uint32_t kTextureFetch = 0x1C;
 
-REX_HOOK_RAW(sub_826D9588) {
+REX_HOOK_RAW(sub_826DB208) {
   if (Enabled()) {
     uint32_t device = ctx.r3.u32, flags = ctx.r4.u32, rect = ctx.r5.u32, tex = ctx.r6.u32;
     // Color resolves only (bit 2: depth/stencil), into a texture.
@@ -445,10 +448,10 @@ REX_HOOK_RAW(sub_826D9588) {
                 f1 & 0xFFFFF000, (f2 & 0x1FFF) + 1, ((f2 >> 13) & 0x1FFF) + 1, LoadBE32(device + 0x2880),
                 LoadBE32(device + 0x2884));
   }
-  __imp__sub_826D9588(ctx, base);
+  __imp__sub_826DB208(ctx, base);
 }
 
-REX_HOOK_RAW(sub_826D6B98) {
+REX_HOOK_RAW(sub_826D8818) {
   // Clear(device, count, rects, flags, color, z, stencil): bit 0 of flags = color.
   if (Enabled() && (ctx.r6.u32 & 1)) {
     RaymanNativeRendererClear(g_rayman_membase + ctx.r3.u32 + native::kStateBegin, ctx.r7.u32);
@@ -458,5 +461,5 @@ REX_HOOK_RAW(sub_826D6B98) {
     CAPTURE_LOG("clear count %u flags %X color %08X z %g surface %08X color %08X", ctx.r4.u32, ctx.r6.u32,
                 ctx.r7.u32, ctx.f1.f64, LoadBE32(device + 0x2880), LoadBE32(device + 0x2884));
   }
-  __imp__sub_826D6B98(ctx, base);
+  __imp__sub_826D8818(ctx, base);
 }

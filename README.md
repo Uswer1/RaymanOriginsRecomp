@@ -2,6 +2,20 @@
 
 An unofficial effort to statically recompile the Xbox 360 version of **Rayman Origins** into native code, first for desktop (macOS/Linux/Windows) and then for **Android**, using [XenonRecomp](https://github.com/hedge-dev/XenonRecomp).
 
+> [!NOTE]
+> **This is a fork.** It adapts the port to a second retail dump and to Android
+> GPUs where the port's GPU-emulation path cannot run (tested on a Mali-G57
+> device). What changes: the app imports your packed Xbox 360 dump **on the
+> phone** and stores it as one deduplicated `game.rdpk`; the present pass is done
+> with a small shader (Mali cannot blit into a swapchain image); materials whose
+> shader failed to convert are drawn simplified instead of disappearing; the game
+> data lives inside the app so uninstalling removes it.
+> See [docs/ADAPTING-ANOTHER-DUMP.md](docs/ADAPTING-ANOTHER-DUMP.md),
+> [docs/ANDROID-BUILD-WINDOWS.md](docs/ANDROID-BUILD-WINDOWS.md) and
+> [docs/PUBLISHING.md](docs/PUBLISHING.md). Upstream port by BelmanteGu
+> ([XDanfr/RaymanOriginsRecomp](https://github.com/XDanfr/RaymanOriginsRecomp)).
+> No APK is distributed: build it yourself from your own copy of the game.
+
 > [!IMPORTANT]
 > **This repository contains no game code or assets.** You need your own legally obtained copy of Rayman Origins for Xbox 360. Everything derived from the game (the executable, the recompiled C++ and the game data) is generated or read locally from your own dump and must never be committed, uploaded or shared here.
 

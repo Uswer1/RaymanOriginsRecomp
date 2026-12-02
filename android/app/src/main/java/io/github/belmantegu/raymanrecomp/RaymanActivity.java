@@ -62,6 +62,12 @@ public class RaymanActivity extends SDLActivity implements TouchControls.Setting
         args.add(nativeRenderer(prefs) ? "--gpu_plugin=null" : "--gpu_plugin=xenos");
         // Physical keyboards map to the controller (same bindings as desktop).
         args.add("--mnk_mode=true");
+        // The launcher picks where the game files live (internal storage or the
+        // SD card); without this the runtime assumes <external files>/game.
+        String gameRoot = getIntent() == null ? null : getIntent().getStringExtra(LauncherActivity.EXTRA_GAME_ROOT);
+        if (gameRoot != null && !gameRoot.isEmpty()) {
+            args.add("--game_data_root=" + gameRoot);
+        }
         if (nativeRenderer(prefs) || prefs.getBoolean(TouchControls.KEY_FILL, false)) {
             // A 720p guest video mode with the display's aspect ratio. With the
             // native renderer the game frames a wider scene (RAYMAN_WIDESCREEN,
@@ -97,7 +103,12 @@ public class RaymanActivity extends SDLActivity implements TouchControls.Setting
     static native void nativeSetRenderScale(float scale);
 
     private boolean nativeRenderer(SharedPreferences prefs) {
-        return prefs.getBoolean(KEY_NATIVE, true);
+        if (!prefs.getBoolean(KEY_NATIVE, true)) return false;
+        // The native renderer needs the game's shaders as SPIR-V (<hash>_vs/_ps.spv,
+        // extracted from the APK assets). Without them there is nothing to draw
+        // with, so fall back to the Xenos GPU emulation instead of a black screen.
+        File[] spv = new File(getExternalFilesDir(null), "spirv").listFiles((d, n) -> n.endsWith(".spv"));
+        return spv != null && spv.length > 0;
     }
 
     private int renderScale(SharedPreferences prefs) {
@@ -136,6 +147,26 @@ public class RaymanActivity extends SDLActivity implements TouchControls.Setting
             // Diagnostic: logs the vertex layouts D3D fills into the shaders.
             if (new File(getExternalFilesDir(null), "fetch_log").exists()) {
                 Os.setenv("RAYMAN_NATIVE_FETCH_LOG", "1", true);
+            }
+            // files/env.txt: extra environment for the native runtime, one
+            // KEY=VALUE per line (diagnostics: RAYMAN_CAPTURE, RAYMAN_NATIVE_DUMP,
+            // RAYMAN_FPS_LIMIT, ...), so no rebuild is needed to flip one.
+            // Options → "Unknown materials": draw a material without SPIR-V simplified
+    // instead of hiding it. Set before env.txt, so the file can still override it.
+    Os.setenv("RAYMAN_FALLBACK", prefs.getBoolean(LauncherActivity.KEY_FALLBACK, true) ? "1" : "0", true);
+    File envFile = new File(getExternalFilesDir(null), "env.txt");
+            if (envFile.isFile()) {
+                try (BufferedReader reader = new BufferedReader(new FileReader(envFile))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        line = line.trim();
+                        if (line.isEmpty() || line.startsWith("#")) continue;
+                        int eq = line.indexOf('=');
+                        if (eq > 0) Os.setenv(line.substring(0, eq).trim(), line.substring(eq + 1).trim(), true);
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "Could not read " + envFile, e);
+                }
             }
             if (nativeRenderer(prefs)) {
                 Os.setenv("RAYMAN_NATIVE_RENDER", "main", true);

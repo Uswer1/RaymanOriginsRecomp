@@ -35,6 +35,91 @@
 #include "spirv_patch.h"
 #include "xenos_texture.h"
 
+// Logging: native_renderer.cpp defines its own NATIVE_LOG before including this
+// header; other users (native_capture.cpp, vkrender) get this fallback.
+#ifndef NATIVE_LOG
+#if defined(__ANDROID__)
+#include <android/log.h>
+#define NATIVE_LOG(...) __android_log_print(ANDROID_LOG_INFO, "RaymanNative", __VA_ARGS__)
+#else
+#define NATIVE_LOG(...) (std::fprintf(stderr, "[native] " __VA_ARGS__), std::fputc('\n', stderr))
+#endif
+#endif
+
+// Generated from present_vs.hlsl / present_ps.hlsl (dxc -spirv): fullscreen
+// triangle that samples the game frame and can flip it vertically.
+static const uint32_t kPresentVsSpirv[] = {
+    0x07230203u, 0x00010000u, 0x000e0000u, 0x00000021u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0003000eu,
+    0x00000000u, 0x00000001u, 0x0008000fu, 0x00000000u, 0x00000001u, 0x6e69616du, 0x00000000u, 0x00000002u,
+    0x00000003u, 0x00000004u, 0x00030003u, 0x00000005u, 0x00000258u, 0x00070005u, 0x00000004u, 0x2e74756fu,
+    0x2e726176u, 0x43584554u, 0x44524f4fu, 0x00000030u, 0x00040005u, 0x00000001u, 0x6e69616du, 0x00000000u,
+    0x00040047u, 0x00000002u, 0x0000000bu, 0x0000002au, 0x00040047u, 0x00000003u, 0x0000000bu, 0x00000000u,
+    0x00040047u, 0x00000004u, 0x0000001eu, 0x00000000u, 0x00040015u, 0x00000005u, 0x00000020u, 0x00000000u,
+    0x0004002bu, 0x00000005u, 0x00000006u, 0x00000001u, 0x00030016u, 0x00000007u, 0x00000020u, 0x0004002bu,
+    0x00000007u, 0x00000008u, 0x40400000u, 0x0004002bu, 0x00000007u, 0x00000009u, 0x3f800000u, 0x0004002bu,
+    0x00000005u, 0x0000000au, 0x00000002u, 0x0004002bu, 0x00000007u, 0x0000000bu, 0x00000000u, 0x0004002bu,
+    0x00000007u, 0x0000000cu, 0x3f000000u, 0x00040017u, 0x0000000du, 0x00000007u, 0x00000002u, 0x0005002cu,
+    0x0000000du, 0x0000000eu, 0x0000000cu, 0x0000000cu, 0x00040020u, 0x0000000fu, 0x00000001u, 0x00000005u,
+    0x00040017u, 0x00000010u, 0x00000007u, 0x00000004u, 0x00040020u, 0x00000011u, 0x00000003u, 0x00000010u,
+    0x00040020u, 0x00000012u, 0x00000003u, 0x0000000du, 0x00020013u, 0x00000013u, 0x00030021u, 0x00000014u,
+    0x00000013u, 0x00020014u, 0x00000015u, 0x0004003bu, 0x0000000fu, 0x00000002u, 0x00000001u, 0x0004003bu,
+    0x00000011u, 0x00000003u, 0x00000003u, 0x0004003bu, 0x00000012u, 0x00000004u, 0x00000003u, 0x0004002bu,
+    0x00000007u, 0x00000016u, 0xbf800000u, 0x00050036u, 0x00000013u, 0x00000001u, 0x00000000u, 0x00000014u,
+    0x000200f8u, 0x00000017u, 0x0004003du, 0x00000005u, 0x00000018u, 0x00000002u, 0x000500aau, 0x00000015u,
+    0x00000019u, 0x00000018u, 0x00000006u, 0x000600a9u, 0x00000007u, 0x0000001au, 0x00000019u, 0x00000008u,
+    0x00000016u, 0x000500aau, 0x00000015u, 0x0000001bu, 0x00000018u, 0x0000000au, 0x000600a9u, 0x00000007u,
+    0x0000001cu, 0x0000001bu, 0x00000008u, 0x00000016u, 0x00050050u, 0x0000000du, 0x0000001du, 0x0000001au,
+    0x0000001cu, 0x00070050u, 0x00000010u, 0x0000001eu, 0x0000001au, 0x0000001cu, 0x0000000bu, 0x00000009u,
+    0x0005008eu, 0x0000000du, 0x0000001fu, 0x0000001du, 0x0000000cu, 0x00050081u, 0x0000000du, 0x00000020u,
+    0x0000001fu, 0x0000000eu, 0x0003003eu, 0x00000003u, 0x0000001eu, 0x0003003eu, 0x00000004u, 0x00000020u,
+    0x000100fdu, 0x00010038u,
+};
+static const uint32_t kPresentPsSpirv[] = {
+    0x07230203u, 0x00010000u, 0x000e0000u, 0x00000031u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0003000eu,
+    0x00000000u, 0x00000001u, 0x0007000fu, 0x00000004u, 0x00000001u, 0x6e69616du, 0x00000000u, 0x00000002u,
+    0x00000003u, 0x00030010u, 0x00000001u, 0x00000007u, 0x00030003u, 0x00000005u, 0x00000258u, 0x00060005u,
+    0x00000004u, 0x65707974u, 0x2e64322eu, 0x67616d69u, 0x00000065u, 0x00030005u, 0x00000005u, 0x00786574u,
+    0x00060005u, 0x00000006u, 0x65707974u, 0x6d61732eu, 0x72656c70u, 0x00000000u, 0x00030005u, 0x00000007u,
+    0x00706d73u, 0x00080005u, 0x00000008u, 0x65707974u, 0x6e6f432eu, 0x6e617473u, 0x66754274u, 0x2e726566u,
+    0x00004350u, 0x00050006u, 0x00000008u, 0x00000000u, 0x63537675u, 0x00656c61u, 0x00050006u, 0x00000008u,
+    0x00000001u, 0x67616c66u, 0x00000073u, 0x00030005u, 0x00000009u, 0x00006370u, 0x00070005u, 0x00000002u,
+    0x762e6e69u, 0x542e7261u, 0x4f435845u, 0x3044524fu, 0x00000000u, 0x00070005u, 0x00000003u, 0x2e74756fu,
+    0x2e726176u, 0x545f5653u, 0x65677261u, 0x00000074u, 0x00040005u, 0x00000001u, 0x6e69616du, 0x00000000u,
+    0x00070005u, 0x0000000au, 0x65707974u, 0x6d61732eu, 0x64656c70u, 0x616d692eu, 0x00006567u, 0x00040047u,
+    0x00000002u, 0x0000001eu, 0x00000000u, 0x00040047u, 0x00000003u, 0x0000001eu, 0x00000000u, 0x00040047u,
+    0x00000005u, 0x00000022u, 0x00000000u, 0x00040047u, 0x00000005u, 0x00000021u, 0x00000000u, 0x00040047u,
+    0x00000007u, 0x00000022u, 0x00000000u, 0x00040047u, 0x00000007u, 0x00000021u, 0x00000000u, 0x00050048u,
+    0x00000008u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x00000008u, 0x00000001u, 0x00000023u,
+    0x00000008u, 0x00030047u, 0x00000008u, 0x00000002u, 0x00040015u, 0x0000000bu, 0x00000020u, 0x00000001u,
+    0x0004002bu, 0x0000000bu, 0x0000000cu, 0x00000001u, 0x0004002bu, 0x0000000bu, 0x0000000du, 0x00000000u,
+    0x00030016u, 0x0000000eu, 0x00000020u, 0x0004002bu, 0x0000000eu, 0x0000000fu, 0x3f800000u, 0x0004002bu,
+    0x0000000eu, 0x00000010u, 0x3f000000u, 0x00090019u, 0x00000004u, 0x0000000eu, 0x00000001u, 0x00000002u,
+    0x00000000u, 0x00000000u, 0x00000001u, 0x00000000u, 0x00040020u, 0x00000011u, 0x00000000u, 0x00000004u,
+    0x0002001au, 0x00000006u, 0x00040020u, 0x00000012u, 0x00000000u, 0x00000006u, 0x00040017u, 0x00000013u,
+    0x0000000eu, 0x00000002u, 0x0004001eu, 0x00000008u, 0x00000013u, 0x00000013u, 0x00040020u, 0x00000014u,
+    0x00000009u, 0x00000008u, 0x00040017u, 0x00000015u, 0x0000000eu, 0x00000004u, 0x00040020u, 0x00000016u,
+    0x00000001u, 0x00000013u, 0x00040020u, 0x00000017u, 0x00000003u, 0x00000015u, 0x00020013u, 0x00000018u,
+    0x00030021u, 0x00000019u, 0x00000018u, 0x00040020u, 0x0000001au, 0x00000009u, 0x00000013u, 0x0003001bu,
+    0x0000000au, 0x00000004u, 0x00040020u, 0x0000001bu, 0x00000009u, 0x0000000eu, 0x00020014u, 0x0000001cu,
+    0x0004003bu, 0x00000011u, 0x00000005u, 0x00000000u, 0x0004003bu, 0x00000012u, 0x00000007u, 0x00000000u,
+    0x0004003bu, 0x00000014u, 0x00000009u, 0x00000009u, 0x0004003bu, 0x00000016u, 0x00000002u, 0x00000001u,
+    0x0004003bu, 0x00000017u, 0x00000003u, 0x00000003u, 0x00050036u, 0x00000018u, 0x00000001u, 0x00000000u,
+    0x00000019u, 0x000200f8u, 0x0000001du, 0x0004003du, 0x00000013u, 0x0000001eu, 0x00000002u, 0x00050051u,
+    0x0000000eu, 0x0000001fu, 0x0000001eu, 0x00000000u, 0x00050051u, 0x0000000eu, 0x00000020u, 0x0000001eu,
+    0x00000001u, 0x00050083u, 0x0000000eu, 0x00000021u, 0x0000000fu, 0x00000020u, 0x00050050u, 0x00000013u,
+    0x00000022u, 0x0000001fu, 0x00000021u, 0x00050041u, 0x0000001au, 0x00000023u, 0x00000009u, 0x0000000du,
+    0x0004003du, 0x00000013u, 0x00000024u, 0x00000023u, 0x00050085u, 0x00000013u, 0x00000025u, 0x00000022u,
+    0x00000024u, 0x0004003du, 0x00000004u, 0x00000026u, 0x00000005u, 0x0004003du, 0x00000006u, 0x00000027u,
+    0x00000007u, 0x00050056u, 0x0000000au, 0x00000028u, 0x00000026u, 0x00000027u, 0x00060057u, 0x00000015u,
+    0x00000029u, 0x00000028u, 0x00000025u, 0x00000000u, 0x00060041u, 0x0000001bu, 0x0000002au, 0x00000009u,
+    0x0000000cu, 0x0000000du, 0x0004003du, 0x0000000eu, 0x0000002bu, 0x0000002au, 0x000500bau, 0x0000001cu,
+    0x0000002cu, 0x0000002bu, 0x00000010u, 0x000300f7u, 0x0000002du, 0x00000000u, 0x000400fau, 0x0000002cu,
+    0x0000002eu, 0x0000002du, 0x000200f8u, 0x0000002eu, 0x0009004fu, 0x00000015u, 0x0000002fu, 0x00000029u,
+    0x00000029u, 0x00000002u, 0x00000001u, 0x00000000u, 0x00000003u, 0x000200f9u, 0x0000002du, 0x000200f8u,
+    0x0000002du, 0x000700f5u, 0x00000015u, 0x00000030u, 0x00000029u, 0x0000001du, 0x0000002fu, 0x0000002eu,
+    0x0003003eu, 0x00000003u, 0x00000030u, 0x000100fdu, 0x00010038u,
+};
+
 namespace native {
 
 constexpr uint32_t kStateBegin = 0x480, kStateEnd = 0x3700;  // device range the renderer reads
@@ -183,6 +268,7 @@ class Renderer {
 
   struct Stats {
     uint32_t draws = 0, skipped = 0, pipelines = 0, textures = 0;  // pipelines/textures: totals
+  uint32_t fallbacks = 0;  // draws drawn with a substitute pipeline (no SPIR-V)
     // This frame: what got created or re-decoded (hitch attribution), and
     // where EndFrame spent its time.
     uint32_t newPipelines = 0, newTextures = 0, reuploads = 0;
@@ -201,7 +287,7 @@ class Renderer {
   // GPU may still be drawing the previous frame; only the frame that used
   // these resources last (kFrames ago) is waited for.
   void BeginFrame() {
-    stats_.draws = stats_.skipped = 0;
+    stats_.draws = stats_.skipped = stats_.fallbacks = 0;
     stats_.newPipelines = stats_.newTextures = stats_.reuploads = 0;
     stats_.uploadBytes = 0;
     stats_.recordMs = stats_.waitMs = 0;
@@ -279,20 +365,37 @@ class Renderer {
       Skip("draw entry " + std::to_string(d.entry) + " primitive " + std::to_string(prim));
       return;
     }
-    VkShaderModule vsm = Module(d.vs, true), psm = Module(d.ps, false);
+    // Stream 0's stride: SetStreamSource keeps stride / 4 in a byte at device + 0x3268 + stream.
+    // DrawVerticesUP passes its own.
+    uint32_t stride = d.entry == 2 ? d.indexCount : uint32_t(d.state[0x3268 - kStateBegin]) * 4;
+    uint64_t vsHash = d.vs, psHash = d.ps;
+    VkShaderModule vsm = Module(vsHash, true), psm = Module(psHash, false);
+    bool substituted = false;
+    if (fallback_ && (!vsm || !psm || forced_)) {
+      // Insurance: a material without SPIR-V is drawn with the pipeline this game
+      // uses most for the same vertex layout, so geometry shows up (approximate)
+      // instead of disappearing. Materials of one engine tend to share their
+      // constant layout, so positions usually stay correct.
+      const auto* substitute = DominantPair(stride);
+      if (substitute) {
+        vsHash = substitute->first;
+        psHash = substitute->second;
+        vsm = Module(vsHash, true);
+        psm = Module(psHash, false);
+        substituted = vsm && psm;
+        if (substituted) ++stats_.fallbacks;
+      }
+    }
     if (!vsm || !psm) {
       Skip(std::string("missing SPIR-V ") + Hex(!vsm ? d.vs : d.ps) + (!vsm ? "_vs" : "_ps"));
       return;
     }
-    // Stream 0's stride: SetStreamSource keeps stride / 4 in a byte at device + 0x3268 + stream.
-    // DrawVerticesUP passes its own.
-    uint32_t stride = d.entry == 2 ? d.indexCount : uint32_t(d.state[0x3268 - kStateBegin]) * 4;
     std::string missing;
-    const Layout* layout = LayoutFor(d.vs, stride, &missing);
+    const Layout* layout = LayoutFor(vsHash, stride, &missing);
     if (!layout) {
       std::string in;
-      for (uint32_t l : inputs_[d.vs]) in += (in.empty() ? "" : ",") + std::to_string(l);
-      Skip("vertex layout " + Hex(d.vs) + " inputs (" + in + "): " + missing);
+      for (uint32_t l : inputs_[vsHash]) in += (in.empty() ? "" : ",") + std::to_string(l);
+      Skip("vertex layout " + Hex(vsHash) + " inputs (" + in + "): " + missing);
       return;
     }
     // The vertices (source and size) and the vertex indices the primitive uses.
@@ -364,7 +467,8 @@ class Renderer {
     r.indexType = VK_INDEX_TYPE_UINT32;
     FillConstants(d, r);
     uint32_t blend = xenos::BE32(d.state + (0x2934 - kStateBegin) + 4);  // RB_BLENDCONTROL0
-    r.pipeline = Pipeline(d.vs, d.ps, vsm, psm, *layout, blend);
+    r.pipeline = Pipeline(vsHash, psHash, vsm, psm, *layout, blend);
+    if (r.pipeline) ++pairs_[stride][std::make_pair(d.vs, d.ps)];  // learn the real engine pairs
     if (!r.pipeline) { ++stats_.skipped; return; }
     r.target = TargetOf(d.state);
     GameViewport(d.state, r.viewport);
@@ -462,6 +566,165 @@ class Renderer {
     r.shared = uint32_t(sharedAt);
   }
 
+  bool CreatePresentFramebuffers() {
+    for (auto view : presentViews_) vkDestroyImageView(device_, view, nullptr);
+    for (auto fb : presentFramebuffers_) vkDestroyFramebuffer(device_, fb, nullptr);
+    presentViews_.clear();
+    presentFramebuffers_.clear();
+    presentTargetView_ = VK_NULL_HANDLE;
+    if (!surface_) {
+      // Offline test path: composite into the offscreen image so vkrender can
+      // exercise the same present pass as the device.
+      if (!offscreen_.view) return Fail("present offscreen view");
+      VkFramebufferCreateInfo fbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+      fbInfo.renderPass = presentPass_;
+      fbInfo.attachmentCount = 1;
+      fbInfo.pAttachments = &offscreen_.view;
+      fbInfo.width = extent_.width;
+      fbInfo.height = extent_.height;
+      fbInfo.layers = 1;
+      VkFramebuffer handle = VK_NULL_HANDLE;
+      if (vkCreateFramebuffer(device_, &fbInfo, nullptr, &handle) != VK_SUCCESS) return Fail("present framebuffer");
+      presentFramebuffers_.push_back(handle);
+      return true;
+    }
+    for (auto img : swapchainImages_) {
+      VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+      viewInfo.image = img;
+      viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+      viewInfo.format = swapchainFormat_;
+      viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      VkImageView view = VK_NULL_HANDLE;
+      if (vkCreateImageView(device_, &viewInfo, nullptr, &view) != VK_SUCCESS) return Fail("present view");
+      presentViews_.push_back(view);
+      VkFramebufferCreateInfo fbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+      fbInfo.renderPass = presentPass_;
+      fbInfo.attachmentCount = 1;
+      fbInfo.pAttachments = &view;
+      fbInfo.width = extent_.width;
+      fbInfo.height = extent_.height;
+      fbInfo.layers = 1;
+      VkFramebuffer handle = VK_NULL_HANDLE;
+      if (vkCreateFramebuffer(device_, &fbInfo, nullptr, &handle) != VK_SUCCESS) return Fail("present framebuffer");
+      presentFramebuffers_.push_back(handle);
+    }
+    return true;
+  }
+
+  bool CreatePresentResources() {
+    if (presentPass_ != VK_NULL_HANDLE) return CreatePresentFramebuffers();
+    VkAttachmentDescription color{};
+    color.format = swapchainFormat_;
+    color.samples = VK_SAMPLE_COUNT_1_BIT;
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    color.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    color.finalLayout = surface_ ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    VkAttachmentReference ref{};
+    ref.attachment = 0;
+    ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = 1;
+    sub.pColorAttachments = &ref;
+    VkRenderPassCreateInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    rp.attachmentCount = 1;
+    rp.pAttachments = &color;
+    rp.subpassCount = 1;
+    rp.pSubpasses = &sub;
+    if (vkCreateRenderPass(device_, &rp, nullptr, &presentPass_) != VK_SUCCESS) return Fail("present pass");
+    VkDescriptorSetLayoutBinding b{};
+    b.binding = 0;
+    b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    b.descriptorCount = 1;
+    b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dl.bindingCount = 1;
+    dl.pBindings = &b;
+    if (vkCreateDescriptorSetLayout(device_, &dl, nullptr, &presentSetLayout_) != VK_SUCCESS) return Fail("present set layout");
+    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &presentSetLayout_;
+    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &pcr;
+    if (vkCreatePipelineLayout(device_, &pl, nullptr, &presentPipeLayout_) != VK_SUCCESS) return Fail("present layout");
+    auto makeModule = [&](const uint32_t* code, size_t bytes) {
+      VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+      ci.codeSize = bytes;
+      ci.pCode = code;
+      VkShaderModule m = VK_NULL_HANDLE;
+      return vkCreateShaderModule(device_, &ci, nullptr, &m) == VK_SUCCESS ? m : VK_NULL_HANDLE;
+    };
+    VkShaderModule vs = makeModule(kPresentVsSpirv, sizeof(kPresentVsSpirv));
+    VkShaderModule ps = makeModule(kPresentPsSpirv, sizeof(kPresentPsSpirv));
+    if (!vs || !ps) return Fail("present shaders");
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vs;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = ps;
+    stages[1].pName = "main";
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vpst{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vpst.viewportCount = 1;
+    vpst.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState ba{};
+    ba.colorWriteMask = 0xF;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &ba;
+    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    ds.dynamicStateCount = 2;
+    ds.pDynamicStates = dyn;
+    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gp.stageCount = 2;
+    gp.pStages = stages;
+    gp.pVertexInputState = &vi;
+    gp.pInputAssemblyState = &ia;
+    gp.pViewportState = &vpst;
+    gp.pRasterizationState = &rs;
+    gp.pMultisampleState = &ms;
+    gp.pColorBlendState = &cb;
+    gp.pDynamicState = &ds;
+    gp.layout = presentPipeLayout_;
+    gp.renderPass = presentPass_;
+    if (vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp, nullptr, &presentPipeline_) != VK_SUCCESS) return Fail("present pipeline");
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = VK_FILTER_LINEAR;
+    si.minFilter = VK_FILTER_LINEAR;
+    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    if (vkCreateSampler(device_, &si, nullptr, &presentSampler_) != VK_SUCCESS) return Fail("present sampler");
+    VkDescriptorPoolSize psz{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+    VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dp.maxSets = 1;
+    dp.poolSizeCount = 1;
+    dp.pPoolSizes = &psz;
+    if (vkCreateDescriptorPool(device_, &dp, nullptr, &presentPool_) != VK_SUCCESS) return Fail("present pool");
+    VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    da.descriptorPool = presentPool_;
+    da.descriptorSetCount = 1;
+    da.pSetLayouts = &presentSetLayout_;
+    if (vkAllocateDescriptorSets(device_, &da, &presentSet_) != VK_SUCCESS) return Fail("present set");
+    return CreatePresentFramebuffers();
+  }
+
   // Submits the frame. Presents to the window, or reads back RGBA8 into `readback`.
   bool EndFrame(std::vector<uint8_t>* readback) {
     auto recordStart = std::chrono::steady_clock::now();
@@ -497,6 +760,15 @@ class Renderer {
         mainH = std::max(mainH, op.draw.viewport[1] + op.draw.viewport[3]);
       }
     if (mainW < 1 || mainH < 1) mainW = 1280, mainH = 720;
+    // Adaptation diagnostics: what the frame is made of and what gets blitted.
+    {
+      static int dbg = 0;
+      if ((dbg++ % 60) == 0) {
+        NATIVE_LOG("frame: ops=%zu targets=%zu main=%llx pitch=%u mainW=%.0f mainH=%.0f extent=%ux%u",
+                   frameOps_.size(), heights.size(), (unsigned long long)main, PitchOf(main), mainW, mainH,
+                   extent_.width, extent_.height);
+      }
+    }
     // pw x ph: the picture on screen. rw x rh: the size it is rendered at
     // (render scale), stretched to pw x ph by the final blit.
     float pw = std::min(float(extent_.width), extent_.height * aspect_), ph = pw / aspect_;
@@ -571,35 +843,147 @@ class Renderer {
     endPass();
 
     // The main target, letterboxed, onto the screen (or the offscreen image).
+    // On a surface this goes through a small pipeline instead of a blit: the
+    // shader flips the picture vertically (this build's frames come out mirrored
+    // relative to the game's convention) and Mali-G57 cannot blit into a
+    // swapchain image at all - it stayed black with every blit variant.
     VkImageLayout presentLayout = surface_ ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    Barrier(cmd_, present, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkClearColorValue black{{0, 0, 0, 1}};
-    VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdClearColorImage(cmd_, present, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+    const int32_t x0 = int32_t((extent_.width - pw) / 2), y0 = int32_t((extent_.height - ph) / 2);
     auto it = targets_.find(main);
-    if (it != targets_.end()) {
+    if (surface_ && presentPass_ != VK_NULL_HANDLE && it != targets_.end()) {
       Target* t = &it->second;
-      Transition(t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-      VkImageBlit blit{};
-      blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-      // Only the rendered area: the image keeps its largest size when the
-      // render scale goes down.
-      blit.srcOffsets[1] = {std::min(int32_t(rw), int32_t(t->width)),
-                            std::min(int32_t(std::round(mainH * sy)), int32_t(t->height)), 1};
-      int32_t x0 = int32_t((extent_.width - pw) / 2), y0 = int32_t((extent_.height - ph) / 2);
-      blit.dstOffsets[0] = {x0, y0, 0};
-      blit.dstOffsets[1] = {x0 + int32_t(pw), y0 + int32_t(ph), 1};
-      vkCmdBlitImage(cmd_, t->image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, present,
-                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+      Transition(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+      if (presentTargetView_ != t->image.view) {
+        presentTargetView_ = t->image.view;
+        VkDescriptorImageInfo info{presentSampler_, t->image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        wr.dstSet = presentSet_;
+        wr.dstBinding = 0;
+        wr.descriptorCount = 1;
+        wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        wr.pImageInfo = &info;
+        vkUpdateDescriptorSets(device_, 1, &wr, 0, nullptr);
+      }
+      VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+      rb.renderPass = presentPass_;
+      rb.framebuffer = presentFramebuffers_[imageIndex];
+      rb.renderArea = {{0, 0}, extent_};
+      VkClearValue clear{};
+      clear.color = {{0, 0, 0, 1}};
+      rb.clearValueCount = 1;
+      rb.pClearValues = &clear;
+      vkCmdBeginRenderPass(cmd_, &rb, VK_SUBPASS_CONTENTS_INLINE);
+      {
+        static int dbg = 0;
+        if ((dbg++ % 120) == 0)
+          NATIVE_LOG("present: extent=%ux%u x0=%d y0=%d pw=%.0f ph=%.0f rw=%.0f rh=%.0f mainW=%.0f mainH=%.0f target=%ux%u img=%u/%zu",
+                     extent_.width, extent_.height, x0, y0, pw, ph, rw, rh, mainW, mainH,
+                     it->second.width, it->second.height, imageIndex, presentFramebuffers_.size());
+      }
+      VkRect2D sc{{x0, y0}, {uint32_t(pw), uint32_t(ph)}};
+      vkCmdSetScissor(cmd_, 0, 1, &sc);
+      VkViewport vp{float(x0), float(y0), pw, ph, 0, 1};
+      vkCmdSetViewport(cmd_, 0, 1, &vp);
+      vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, presentPipeline_);
+      vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, presentPipeLayout_, 0, 1, &presentSet_, 0, nullptr);
+      // The frame image and the swapchain use one format, so the channel order is
+      // already correct and no swizzle is needed (the earlier swap was a symptom of
+      // the present pass being built before the real format was known). RAYMAN_SWAP_RB=1
+      // stays as a rescue knob for an exotic driver.
+      static const float kSwapRb = std::getenv("RAYMAN_SWAP_RB") ? float(std::atof(std::getenv("RAYMAN_SWAP_RB"))) : 0.0f;
+      float presentConstants[4] = {std::min(1.0f, float(rw) / float(t->width)),
+                                   std::min(1.0f, float(std::round(mainH * sy)) / float(t->height)),
+                                   kSwapRb, 0.0f};
+      vkCmdPushConstants(cmd_, presentPipeLayout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, presentConstants);
+      float uvScale[2] = {std::min(1.0f, float(rw) / float(t->width)),
+                           std::min(1.0f, float(std::round(mainH * sy)) / float(t->height))};
+      vkCmdPushConstants(cmd_, presentPipeLayout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 8, uvScale);
+      vkCmdDraw(cmd_, 3, 1, 0, 0);
+      vkCmdEndRenderPass(cmd_);
+    } else if (!surface_ && std::getenv("RAYMAN_PRESENT_TEST") && presentPass_ != VK_NULL_HANDLE &&
+               !presentFramebuffers_.empty() && it != targets_.end()) {
+      Target* t = &it->second;
+      Transition(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+      if (presentTargetView_ != t->image.view) {
+        presentTargetView_ = t->image.view;
+        VkDescriptorImageInfo info{presentSampler_, t->image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        wr.dstSet = presentSet_;
+        wr.dstBinding = 0;
+        wr.descriptorCount = 1;
+        wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        wr.pImageInfo = &info;
+        vkUpdateDescriptorSets(device_, 1, &wr, 0, nullptr);
+      }
+      VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+      rb.renderPass = presentPass_;
+      rb.framebuffer = presentFramebuffers_[0];
+      rb.renderArea = {{0, 0}, extent_};
+      VkClearValue clear{};
+      clear.color = {{0, 0, 0, 1}};
+      rb.clearValueCount = 1;
+      rb.pClearValues = &clear;
+      vkCmdBeginRenderPass(cmd_, &rb, VK_SUBPASS_CONTENTS_INLINE);
+      VkRect2D sc{{x0, y0}, {uint32_t(pw), uint32_t(ph)}};
+      vkCmdSetScissor(cmd_, 0, 1, &sc);
+      VkViewport vp{float(x0), float(y0), pw, ph, 0, 1};
+      vkCmdSetViewport(cmd_, 0, 1, &vp);
+      vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, presentPipeline_);
+      vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, presentPipeLayout_, 0, 1, &presentSet_, 0, nullptr);
+      // The frame image and the swapchain use one format, so the channel order is
+      // already correct and no swizzle is needed (the earlier swap was a symptom of
+      // the present pass being built before the real format was known). RAYMAN_SWAP_RB=1
+      // stays as a rescue knob for an exotic driver.
+      static const float kSwapRb = std::getenv("RAYMAN_SWAP_RB") ? float(std::atof(std::getenv("RAYMAN_SWAP_RB"))) : 0.0f;
+      float presentConstants[4] = {std::min(1.0f, float(rw) / float(t->width)),
+                                   std::min(1.0f, float(std::round(mainH * sy)) / float(t->height)),
+                                   kSwapRb, 0.0f};
+      vkCmdPushConstants(cmd_, presentPipeLayout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, presentConstants);
+      float uvScale[2] = {std::min(1.0f, float(rw) / float(t->width)),
+                           std::min(1.0f, float(std::round(mainH * sy)) / float(t->height))};
+      vkCmdPushConstants(cmd_, presentPipeLayout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 8, uvScale);
+      vkCmdDraw(cmd_, 3, 1, 0, 0);
+      vkCmdEndRenderPass(cmd_);
+    } else {
+      Barrier(cmd_, present, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+      VkClearColorValue black{{0, 0, 0, 1}};
+      VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      vkCmdClearColorImage(cmd_, present, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+      if (it != targets_.end()) {
+        Target* t = &it->second;
+        Transition(t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkImageCopy cp{};
+        cp.srcSubresource = cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        cp.srcOffset = {0, 0, 0};
+        cp.dstOffset = {x0, y0, 0};
+        cp.extent = {uint32_t(std::min(int32_t(rw), int32_t(t->width))),
+                     uint32_t(std::min(int32_t(std::round(mainH * sy)), int32_t(t->height))), 1};
+        vkCmdCopyImage(cmd_, t->image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, present,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+      }
+      Barrier(cmd_, present, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, presentLayout);
     }
-    Barrier(cmd_, present, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, presentLayout);
     if (readback) {
+      // Diagnostic (RAYMAN_READBACK_TARGET=1): copy the game's own target image
+      // instead of the presented one. Tells "the draws produced nothing" apart
+      // from "the final blit to the swapchain did nothing" on a given driver.
+      VkImage src = present;
+      auto rit = targets_.find(main);
+      bool fromTarget = std::getenv("RAYMAN_READBACK_TARGET") && rit != targets_.end();
       VkBufferImageCopy copy{};
       copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
       copy.imageExtent = {extent_.width, extent_.height, 1};
-      if (surface_) Barrier(cmd_, present, presentLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-      vkCmdCopyImageToBuffer(cmd_, present, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_.buffer, 1, &copy);
-      if (surface_) Barrier(cmd_, present, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, presentLayout);
+      if (fromTarget) {
+        Transition(&rit->second, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        src = rit->second.image.image;
+        copy.imageExtent = {std::min(extent_.width, rit->second.width),
+                            std::min(extent_.height, rit->second.height), 1};
+        vkCmdCopyImageToBuffer(cmd_, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_.buffer, 1, &copy);
+      } else {
+        if (surface_) Barrier(cmd_, present, presentLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        vkCmdCopyImageToBuffer(cmd_, present, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_.buffer, 1, &copy);
+        if (surface_) Barrier(cmd_, present, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, presentLayout);
+      }
     }
     vkEndCommandBuffer(cmd_);
     VkCommandBuffer cmds[2] = {uploads_, cmd_};
@@ -826,7 +1210,7 @@ class Renderer {
   static constexpr VkFormat kTargetFormat = VK_FORMAT_R8G8B8A8_UNORM;
   bool CreateRenderPass() {
     VkAttachmentDescription color{};
-    color.format = kTargetFormat;
+    color.format = targetFormat_;
     color.samples = VK_SAMPLE_COUNT_1_BIT;
     color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -855,13 +1239,43 @@ class Renderer {
     std::vector<VkSurfaceFormatKHR> formats(count);
     vkGetPhysicalDeviceSurfaceFormatsKHR(phys_, surface_, &count, formats.data());
     VkSurfaceFormatKHR format = formats.empty() ? VkSurfaceFormatKHR{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR} : formats[0];
-    for (auto& f : formats)
-      if (f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) { format = f; break; }
+    // Prefer a plain 32-bit UNORM surface; sRGB ones work too (the frame image uses
+    // the same format, so the conversions cancel), and only then take whatever
+    // the driver offers first.
+    const VkFormat kFormats[] = {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM,
+                                 VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_SRGB,
+                                 VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2R10G10B10_UNORM_PACK32};
+    bool chosen = false;
+    for (VkFormat want : kFormats) {
+      for (auto& f : formats) {
+        if (f.format == want && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+          format = f;
+          chosen = true;
+          break;
+        }
+      }
+      if (chosen) break;
+    }
+    if (!chosen) {
+      for (VkFormat want : kFormats) {
+        for (auto& f : formats) {
+          if (f.format == want) {
+            format = f;
+            chosen = true;
+            break;
+          }
+        }
+        if (chosen) break;
+      }
+    }
     extent_ = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : VkExtent2D{width_, height_};
     // Android reports a rotation from the panel's natural (portrait)
     // orientation; the extent is already the window's (landscape). Render
     // upright and let the compositor rotate: identity transform.
     VkSurfaceTransformFlagBitsKHR transform = caps.currentTransform;
+    NATIVE_LOG("swapchain: currentTransform=%x supported=%x extent=%ux%u window=%ux%u format=%d",
+               unsigned(caps.currentTransform), unsigned(caps.supportedTransforms),
+               caps.currentExtent.width, caps.currentExtent.height, width_, height_, int(format.format));
     if (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     VkSwapchainCreateInfoKHR sc{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     sc.surface = surface_;
@@ -882,6 +1296,23 @@ class Renderer {
     vkGetSwapchainImagesKHR(device_, swapchain_, &images, list.data());
     swapchainImages_ = list;
     swapchainBgra_ = format.format == VK_FORMAT_B8G8R8A8_UNORM;
+    swapchainFormat_ = format.format;
+    targetFormat_ = format.format;
+    if (const char* dir = std::getenv("RAYMAN_CAPTURE_DIR")) {
+      std::string path = std::string(dir) + "/gpu_info.txt";
+      if (FILE* file = std::fopen(path.c_str(), "w")) {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(phys_, &props);
+        std::fprintf(file, "device: %s\napiVersion: %u.%u\ndriverVersion: %u\nvendor: %u\n"
+                           "swapchainFormat: %d\ntargetFormat: %d\nextent: %ux%u\ntransform: %x\n",
+                     props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
+                     VK_API_VERSION_MINOR(props.apiVersion), props.driverVersion, props.vendorID,
+                     int(swapchainFormat_), int(targetFormat_), extent_.width, extent_.height,
+                     unsigned(caps.currentTransform));
+        std::fclose(file);
+      }
+    }
+    if (!CreatePresentResources()) return false;
     if (readback_.size < size_t(extent_.width) * extent_.height * 4)
       readback_ = CreateBuffer(size_t(extent_.width) * extent_.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     return true;
@@ -890,8 +1321,10 @@ class Renderer {
   bool CreateOffscreen() {
     extent_ = {width_, height_};
     offscreen_ = CreateImage(width_, height_, VK_FORMAT_R8G8B8A8_UNORM,
-                             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+                             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     readback_ = CreateBuffer(size_t(width_) * height_ * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    if (!CreatePresentResources()) return false;
     return true;
   }
 
@@ -929,8 +1362,10 @@ class Renderer {
     }
     t.key = key;
     t.width = w, t.height = h;
-    t.image = CreateImage(w, h, kTargetFormat,
-                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    // SAMPLED: the present pass samples the frame image to composite it.
+    t.image = CreateImage(w, h, targetFormat_,
+                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                              VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     t.layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     fb.renderPass = renderPass_;
@@ -962,7 +1397,7 @@ class Renderer {
     if (textureCount_ >= kMaxTextures) return nullptr;
     Resolved& r = resolved_[key];
     r.width = t.width, r.height = t.height;
-    r.image = CreateImage(t.width, t.height, kTargetFormat,
+    r.image = CreateImage(t.width, t.height, targetFormat_,
                           VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     // Black until the first resolve lands (in this frame's upload commands).
     if (!uploadsBegun_) {
@@ -1561,6 +1996,26 @@ class Renderer {
   std::vector<VkImage> swapchainImages_;
   bool swapchainStale_ = false;
   bool swapchainBgra_ = false;
+  VkFormat swapchainFormat_ = VK_FORMAT_B8G8R8A8_UNORM;
+  // Target images use the present image's format, so the final step can be a
+  // plain image copy (vkCmdBlitImage into a swapchain image leaves it black on
+  // Mali-G57 while the same blit works on Adreno/AMD).
+  VkFormat targetFormat_ = VK_FORMAT_R8G8B8A8_UNORM;
+
+  // Present pass: draws the game frame into the swapchain image with a shader,
+  // which also carries the vertical flip this build needs (vkCmdBlitImage into a
+  // swapchain image is dead on Mali-G57, and a negative-height viewport renders
+  // nothing there either).
+  VkRenderPass presentPass_ = VK_NULL_HANDLE;
+  VkPipeline presentPipeline_ = VK_NULL_HANDLE;
+  VkPipelineLayout presentPipeLayout_ = VK_NULL_HANDLE;
+  VkDescriptorSetLayout presentSetLayout_ = VK_NULL_HANDLE;
+  VkDescriptorPool presentPool_ = VK_NULL_HANDLE;
+  VkDescriptorSet presentSet_ = VK_NULL_HANDLE;
+  VkSampler presentSampler_ = VK_NULL_HANDLE;
+  std::vector<VkImageView> presentViews_;
+  std::vector<VkFramebuffer> presentFramebuffers_;
+  VkImageView presentTargetView_ = VK_NULL_HANDLE;
   VkRenderPass renderPass_ = VK_NULL_HANDLE;
   Image offscreen_;
   Buffer readback_, constants_, vertices_, indices_, staging_;
@@ -1599,6 +2054,24 @@ class Renderer {
   uint32_t textureCount_ = 0;
   std::unordered_map<uint64_t, VkShaderModule> modules_;
   std::unordered_map<uint64_t, std::vector<uint32_t>> inputs_;
+
+  // Fallback for materials whose shader has no SPIR-V: reuse the pipeline this
+  // game uses most with the same vertex layout. Learned while running, so it
+  // only ever substitutes combinations the engine actually uses.
+  bool fallback_ = std::getenv("RAYMAN_FALLBACK") == nullptr || std::atoi(std::getenv("RAYMAN_FALLBACK")) != 0;
+  bool forced_ = std::getenv("RAYMAN_FALLBACK_FORCE") != nullptr;
+  std::unordered_map<uint32_t, std::map<std::pair<uint64_t, uint64_t>, uint32_t>> pairs_;
+
+  const std::pair<uint64_t, uint64_t>* DominantPair(uint32_t stride) {
+    auto it = pairs_.find(stride);
+    if (it == pairs_.end() || it->second.empty()) return nullptr;
+    const std::pair<uint64_t, uint64_t>* best = nullptr;
+    uint32_t count = 0;
+    for (auto& entry : it->second) {
+      if (entry.second > count) count = entry.second, best = &entry.first;
+    }
+    return count ? best : nullptr;
+  }
   // Cache keys (plain values: looked up on every draw).
   struct PipelineKey {
     uint64_t vs, ps;

@@ -14,8 +14,27 @@
 #include <SDL3/SDL_metal.h>
 #include <SDL3/SDL_vulkan.h>
 
+#if defined(_WIN32)
+#include <windows.h>
+#define PROT_READ 1
+#define PROT_WRITE 2
+static int RaymanMprotect(void* addr, size_t len, int prot) {
+  DWORD old = 0;
+  DWORD mode = (prot & PROT_WRITE) ? PAGE_READWRITE : PAGE_READONLY;
+  return VirtualProtect(addr, len, mode, &old) ? 0 : -1;
+}
+static int RaymanPageSize() {
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  return int(si.dwPageSize);
+}
+#define mprotect RaymanMprotect
+#define RAYMAN_PAGESIZE() RaymanPageSize()
+#else
 #include <sys/mman.h>
 #include <unistd.h>
+#define RAYMAN_PAGESIZE() (int(sysconf(_SC_PAGESIZE)))
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -260,7 +279,8 @@ void RaymanNativeRendererInit() {
     float aspect = std::string(ws) == "auto" ? float(w) / float(h) : float(std::atof(ws));
     if (aspect > 16.0f / 9.0f + 0.01f && g_rayman_membase) {
       // UbiArt fits its camera and screen rects to 16:9 with these two
-      // constants (sub_824C8798): 16/9 at 0x8201EF58 and 9/16 at 0x8201EF5C.
+      // constants (sub_824C8798 in the PT-BR dump): 16/9 and 9/16 floats, located in
+  // this dump at 0x8201EF20 / 0x8201EF24 by scanning the image for the pair.
       // They live in the image's read-only data, so the page is made writable
       // for the store and read-only again afterwards.
       auto store = [](uint32_t address, float v) {
@@ -268,14 +288,14 @@ void RaymanNativeRendererInit() {
         std::memcpy(&bits, &v, 4);
         bits = __builtin_bswap32(bits);
         uint8_t* host = g_rayman_membase + address;
-        uintptr_t page = uintptr_t(sysconf(_SC_PAGESIZE));
+        uintptr_t page = uintptr_t(RAYMAN_PAGESIZE());
         void* start = reinterpret_cast<void*>(uintptr_t(host) & ~(page - 1));
         mprotect(start, page, PROT_READ | PROT_WRITE);
         std::memcpy(host, &bits, 4);
         mprotect(start, page, PROT_READ);
       };
-      store(0x8201EF58, aspect);
-      store(0x8201EF5C, 1.0f / aspect);
+      store(0x8201EF20, aspect);
+      store(0x8201EF24, 1.0f / aspect);
       renderer->SetAspect(aspect);
       NATIVE_LOG("widescreen: aspect %.4f", aspect);
     }
@@ -387,8 +407,9 @@ void RaymanNativeRendererPresent() {
   g_renderer->EndFrame(shot ? &pixels : nullptr);
   g_frameOpen = false;
   if (shot && !pixels.empty()) {
-    char name[64];
-    std::snprintf(name, sizeof(name), "captures/native_%03d.ppm", nextShot);
+    char name[512];
+    const char* dir = std::getenv("RAYMAN_CAPTURE_DIR");
+    std::snprintf(name, sizeof(name), "%s/captures/native_%03d.ppm", dir ? dir : "captures", nextShot);
     if (FILE* f = std::fopen(name, "wb")) {
       std::fprintf(f, "P6\n%u %u\n255\n", g_renderer->width(), g_renderer->height());
       for (size_t i = 0; i + 3 < pixels.size(); i += 4) std::fwrite(&pixels[i], 1, 3, f);
@@ -432,8 +453,8 @@ void RaymanNativeRendererPresent() {
   }
   if (frames % 300 == 0) {
     auto& s = g_renderer->stats();
-    NATIVE_LOG("native frame %d: %u draws, %u skipped, %u pipelines, %u textures", frames, s.draws, s.skipped,
-               s.pipelines, s.textures);
+    NATIVE_LOG("native frame %d: %u draws, %u skipped, %u pipelines, %u textures, %u fallback", frames,
+               s.draws, s.skipped, s.pipelines, s.textures, s.fallbacks);
     for (auto& [reason, n] : g_renderer->TakeSkipReasons()) NATIVE_LOG("  skipped x%u: %s", n, reason.c_str());
     for (auto& [note, n] : g_renderer->TakeNotes()) NATIVE_LOG("  note x%u: %s", n, note.c_str());
   }

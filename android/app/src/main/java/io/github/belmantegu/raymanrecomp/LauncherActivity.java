@@ -52,17 +52,22 @@ import java.util.zip.ZipInputStream;
 
 /**
  * Home screen, the layout shared by all the ports (docs/PORT_HOME.md): the
- * game's logo, a menu (Play, Options, Game files, Quit), the game files'
+ * game's logo, a menu (Play, Options, Import game, Quit), the game files'
  * status and the version, over a looping background video, styled after the
  * game's own options menu. Touch, controllers and keyboards drive it.
  *
- * Nothing from the game ships with the app. The player imports their own copy:
- * a .zip made by tools/make_game_pack.py (Game files), or a folder (Options).
+ * Nothing from the game ships with the app. The player imports their own copy
+ * with "Import game": a raw Xbox 360 dump (packed on the device into game.rdpk),
+ * a .zip/.rdpk made by tools/make_game_pack.py, or an already unpacked folder.
  * A personal build can pack art from the player's copy (android/build_apk.sh,
  * private/launcher): assets/launcher/logo.png, bg.mp4, background.jpg.
  */
 public class LauncherActivity extends Activity {
-    private static final int PICK_FOLDER = 1, PICK_ZIP = 2, PICK_SAVES = 3, EXPORT_SAVES = 4;
+    private static final int PICK_FOLDER = 1, PICK_ZIP = 2, PICK_SAVES = 3, EXPORT_SAVES = 4, PICK_DUMP = 5;
+
+    /** "fallback_materials": draw a material whose shader is missing, simplified, instead of hiding it. */
+    static final String KEY_FALLBACK = "fallback_materials";
+
 
     // Theme: the game's options menu.
     private static final int PLANK = 0xFF7D1710, PLANK_TOP = 0xFF8A1B12, PLANK_BOTTOM = 0xFF6C130D, PLANK_RIM = 0xFFA3301C;
@@ -90,18 +95,84 @@ public class LauncherActivity extends Activity {
     private MediaPlayer player;
     private volatile boolean busy;
 
-    private File gameDir() { return new File(getExternalFilesDir(null), "game"); }
+    /**
+     * The game lives in the app's own files directory. That way it counts as app
+     * storage and disappears with the app: uninstalling removes the pack too, with
+     * no manual clean-up, and there is no volume to choose.
+     */
+    private File storageRoot() { return getFilesDir(); }
+
+    /** Where an import goes. */
+    private File gameDir() { return new File(storageRoot(), "game"); }
+
+    /** Where the game files are. Older builds kept them in the external app folder. */
+    private File gameDirExisting() { return gameDir(); }
+
+    /**
+     * One-time move of the game data from an older build, which stored it in
+     * Android/data on the SD card (outside the app's own storage).
+     */
+    private void migrateLegacyData() {
+        File target = gameDir();
+        File legacy = null;
+        File[] dirs = getExternalFilesDirs(null);
+        if (dirs != null) {
+            for (File dir : dirs) {
+                if (dir == null) continue;
+                File candidate = new File(dir, "game");
+                if (new File(candidate, "game.rdpk").isFile() || new File(candidate, "default.xex").isFile()) {
+                    legacy = candidate;
+                    break;
+                }
+            }
+        }
+        if (legacy == null) return;
+        if (new File(target, "game.rdpk").isFile()) return;
+        if (target.isDirectory() || target.mkdirs()) {
+            File pack = new File(legacy, "game.rdpk");
+            if (pack.isFile()) {
+                File moved = new File(target, "game.rdpk");
+                if (!pack.renameTo(moved) && !copyFile(pack, moved)) return;
+                //noinspection ResultOfMethodCallIgnored
+                pack.delete();
+                runOnUiThread(() -> {
+                    refresh();
+                    say("Game files moved into the app storage");
+                });
+            }
+        }
+    }
+
+    private static boolean copyFile(File from, File to) {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(from);
+             java.io.FileOutputStream out = new java.io.FileOutputStream(to)) {
+            byte[] buffer = new byte[1 << 20];
+            int read;
+            while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     private File spirvDir() { return new File(getExternalFilesDir(null), "spirv"); }
+
+    /** True once the game's SPIR-V shaders are in place (the native renderer needs them). */
+    private boolean hasShaders() {
+        File[] spv = spirvDir().listFiles((d, n) -> n.endsWith(".spv"));
+        return spv != null && spv.length > 0;
+    }
     // ReXGlue's user data root: $HOME/.local/share/rayman, HOME = internal files dir.
     private File saveDir() { return new File(getFilesDir(), ".local/share/rayman"); }
 
     // The Compact app keeps the whole game in one deduplicated pack, read by the
     // runtime as the original files (tools/make_compact_pack.py).
-    private File packFile() { return new File(gameDir(), "game.rdpk"); }
+    private File packFile() { return new File(gameDirExisting(), "game.rdpk"); }
 
     private boolean gameReady() {
         return packFile().isFile()
-                || (new File(gameDir(), "default.xex").isFile() && new File(gameDir(), "bootsequence_X360.ipk").isFile());
+                || (new File(gameDirExisting(), "default.xex").isFile()
+                    && new File(gameDirExisting(), "bootsequence_X360.ipk").isFile());
     }
 
     /** Set when the home screen is opened from the in-game settings. */
@@ -120,8 +191,9 @@ public class LauncherActivity extends Activity {
         root.setBackgroundColor(0xFF120806);
         addBackground(root);
 
-        TextView presents = text("BELMANTEGU PRESENTS", 1.25f, CREAM_MUTED, ui);
-        presents.setLetterSpacing(0.12f);
+        // Attribution only: this build is an unofficial adaptation of the original port.
+        TextView presents = text("MADE ON THE BASIS OF BELMANTEGU'S RECOMPILATION", .95f, CREAM_MUTED, ui);
+        presents.setLetterSpacing(0.06f);
         root.addView(presents, at(3.6f, 1.2f, -2, -2));
 
         Bitmap logo = loadAsset("launcher/logo.png");
@@ -143,7 +215,8 @@ public class LauncherActivity extends Activity {
         menu.setOrientation(LinearLayout.VERTICAL);
         menu.setBackground(new ShapeDrawable(PLANK_SHAPE, PLANK_TOP, PLANK, PLANK_BOTTOM, PLANK_RIM, true));
         menu.setPadding(px(1.2f), px(1.2f), px(1.2f), px(1.5f));
-        String[][] items = {{"Play", ""}, {"Options", ""}, {"Game files", BuildConfig.COMPACT ? ".rdpk" : ".zip"}, {"Quit", ""}};
+        String[][] items = {{"Play", ""}, {"Options", ""},
+                {"Import game", BuildConfig.COMPACT ? ".rdpk / .data" : ".data / .zip"}, {"Quit", ""}};
         for (int i = 0; i < items.length; ++i) {
             MenuButton b = new MenuButton(items[i][0], items[i][1]);
             final int index = i;
@@ -197,11 +270,26 @@ public class LauncherActivity extends Activity {
         toastLp.bottomMargin = px(6.5f);
         root.addView(toast, toastLp);
 
+        // Create the game folder now: on the SD card the app must own it, otherwise
+        // files copied in later (adb, the desktop) are not readable by the app.
+        new File(gameDir().getParentFile(), "game").mkdirs();
         setContentView(root);
         hideSystemBars(root);
-        new Thread(this::extractShadersIfUpdated).start();
+        new Thread(() -> {
+            extractShadersIfUpdated();
+            migrateLegacyData();
+        }).start();
         select(0);
         refresh();
+
+        // Debug hook (adb only): "am start ... -e test_dump /sdcard/Download/55530884"
+        // imports a dump folder without going through the file picker, so the
+        // on-device reader can be tested end to end.
+        String testDump = getIntent() == null ? null : getIntent().getStringExtra("test_dump");
+        android.util.Log.i("RaymanImport", "onCreate test_dump=" + testDump);
+        if (testDump != null) {
+            new android.os.Handler(getMainLooper()).postDelayed(() -> importDumpPath(new File(testDump)), 1500);
+        }
     }
 
     // ---- Background: the game's video (or picture), dark ground, light from above ----
@@ -523,8 +611,10 @@ public class LauncherActivity extends Activity {
             {"res", "Resolution", "Lower is faster on weak phones"},
             {"gfx", "Graphics", "Native renderer or GPU emulation"},
             {"touch", "Touch controls", null},
+            {"fallback", "Unknown materials", "Draw simplified instead of hiding"},
             {"opacity", "Controls opacity", null},
-            {"folder", "Game folder", "Import from a folder instead"},
+    
+            {"credits", "Credits", "Based on BelmanteGu's recompilation"},
             {"backup", "Back up saves", "Your progress as a .zip, anywhere"},
             {"restore", "Restore saves", "From a backup .zip (also from the other app)"},
         };
@@ -558,8 +648,9 @@ public class LauncherActivity extends Activity {
             r.setOn(i == optionSel);
             switch (r.key) {
                 case "res": r.value.setText(SCALES[nearest(SCALES, p.getInt(RaymanActivity.KEY_RENDER_SCALE, 100))] + "%"); break;
-                case "gfx": r.value.setText(p.getBoolean(RaymanActivity.KEY_NATIVE, true) ? "Vulkan" : "Emulated"); break;
+                case "gfx": r.value.setText(p.getBoolean(RaymanActivity.KEY_NATIVE, true) && hasShaders() ? "Vulkan" : "Emulated"); break;
                 case "touch": r.value.setText(p.getBoolean(TouchControls.KEY_VISIBLE, true) ? "On" : "Off"); break;
+                case "fallback": r.value.setText(p.getBoolean(KEY_FALLBACK, true) ? "Drawn" : "Hidden"); break;
                 case "opacity": r.value.setText(OPACITIES[nearest(OPACITIES, p.getInt(TouchControls.KEY_OPACITY, 55))] + "%"); break;
                 default: r.value.setText("Choose"); break;
             }
@@ -577,17 +668,34 @@ public class LauncherActivity extends Activity {
             }
             case "gfx": e.putBoolean(RaymanActivity.KEY_NATIVE, !p.getBoolean(RaymanActivity.KEY_NATIVE, true)); break;
             case "touch": e.putBoolean(TouchControls.KEY_VISIBLE, !p.getBoolean(TouchControls.KEY_VISIBLE, true)); break;
+            case "fallback": e.putBoolean(KEY_FALLBACK, !p.getBoolean(KEY_FALLBACK, true)); break;
             case "opacity": {
                 int i = nearest(OPACITIES, p.getInt(TouchControls.KEY_OPACITY, 55));
                 e.putInt(TouchControls.KEY_OPACITY, OPACITIES[(i + d + OPACITIES.length) % OPACITIES.length]);
                 break;
             }
-            case "folder": pick(PICK_FOLDER); return;
+            case "credits": showCredits(); return;
             case "backup": backUpSaves(); return;
             case "restore": pick(PICK_SAVES); return;
         }
         e.apply();
         paintOptions();
+    }
+
+    /** Who made what: the original port, this adaptation, and the licence. */
+    private void showCredits() {
+        String text = "Rayman Origins \u2014 Xbox 360 recompilation\n\n"
+                + "\u2022 Original port: BelmanteGu, \"RaymanOriginsRecomp\" \u2014 based on ReXGlue and XenonRecomp.\n"
+                + "\u2022 This build: made on the basis of that recompilation, adapted for the retail dump whose\n"
+                + "default.xex is " + DumpImporter.EXPECTED_XEX + "\n\n"
+                + "\u2022 Licence: GPL-3.0, like the original project.\n"
+                + "\u2022 No game code or assets ship with the app: it reads the game data from your own copy.\n\n"
+                + "Version " + versionName();
+        new AlertDialog.Builder(this)
+                .setTitle("Credits")
+                .setMessage(text)
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
     }
 
     private boolean optionsOpen() { return options.getVisibility() == View.VISIBLE; }
@@ -609,10 +717,10 @@ public class LauncherActivity extends Activity {
         switch (selected) {
             case 0:
                 if (gameReady()) startGame();
-                else say("Import your game files first");
+                else say("Press \"Import game\" and pick your Xbox 360 dump");
                 break;
             case 1: showOptions(!optionsOpen()); break;
-            case 2: pick(PICK_ZIP); break;
+            case 2: chooseImport(); break;
             case 3: finishAffinity(); break;
         }
     }
@@ -716,7 +824,7 @@ public class LauncherActivity extends Activity {
         stateText.setText(ready ? "✓  Game ready" : "Game files not found");
         stateText.setTextColor(ready ? READY : MISSING);
         metaText.setText(ready ? "Xbox 360 • Retail" : BuildConfig.COMPACT
-                ? "Game files → import your compact pack (.rdpk)" : "Game files → import your game pack (.zip)");
+                ? "Import game → your compact pack (.rdpk)" : "Import game → your Xbox 360 dump (data0000…) or a pack");
         progressLine.set(-1);
         buttons.get(0).setAlpha(ready ? 1f : .55f);
         if (ready && packFile().isFile()) {
@@ -725,7 +833,7 @@ public class LauncherActivity extends Activity {
         } else if (ready) {
             new Thread(() -> {
                 long[] totals = new long[2];
-                tally(gameDir(), totals);
+                tally(gameDirExisting(), totals);
                 final String meta = String.format(java.util.Locale.US, "Xbox 360 • Retail • %d files • %.1f GB", totals[0], totals[1] / 1073741824.0);
                 runOnUiThread(() -> { if (!busy) metaText.setText(meta); });
             }).start();
@@ -741,9 +849,14 @@ public class LauncherActivity extends Activity {
         }
     }
 
+    /** Absolute path of the game files, handed to the runtime as --game_data_root. */
+    static final String EXTRA_GAME_ROOT = "game_data_root";
+
     private void startGame() {
         if (!gameReady() || busy) return;
-        startActivity(new Intent(this, RaymanActivity.class));
+        Intent intent = new Intent(this, RaymanActivity.class);
+        intent.putExtra(EXTRA_GAME_ROOT, gameDirExisting().getAbsolutePath());
+        startActivity(intent);
         finish();  // the app icon then goes back to the game, not to this screen
     }
 
@@ -764,7 +877,7 @@ public class LauncherActivity extends Activity {
             intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             // A .rdpk has no MIME type of its own: let the player pick any file.
-            intent.setType(BuildConfig.COMPACT ? "*/*" : "application/zip");
+            intent.setType("*/*");
         } else if (request == PICK_SAVES) {
             intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -780,6 +893,10 @@ public class LauncherActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
+        if (request == PICK_DUMP) {
+            importDump(uri);
+            return;
+        }
         if (request == EXPORT_SAVES) {
             runSaves("Backing up saves…", () -> zipSaves(uri), "Saves backed up");
             return;
@@ -801,29 +918,171 @@ public class LauncherActivity extends Activity {
         progressLine.set(0);
         new Thread(() -> {
             String error = null;
+            boolean dumpPicked = false;
             try {
                 if (request == PICK_ZIP && isPack(uri)) copyPack(uri);
                 else if (request == PICK_ZIP) unzip(uri, gameDir());
+                else if (SafDump.looksLikeDump(getContentResolver(), uri)) dumpPicked = true;
                 else copyTree(uri, gameDir());
             } catch (Exception e) {
                 error = e.getMessage();
             }
             final String message = error;
+            final boolean isDump = dumpPicked;
             runOnUiThread(() -> {
                 busy = false;
                 refresh();
                 if (message != null) {
                     new AlertDialog.Builder(this).setMessage("Import failed: " + message)
                             .setPositiveButton(android.R.string.ok, null).show();
+                } else if (isDump) {
+                    importDump(uri);  // a dump folder: pack it instead of copying files
                 } else if (!gameReady()) {
                     new AlertDialog.Builder(this)
-                            .setMessage("default.xex or bootsequence_X360.ipk not found. Pick the game pack (.zip) or the folder that contains the game's files.")
+                            .setMessage("default.xex or bootsequence_X360.ipk not found. Press \"Import game\" and pick your Xbox 360 dump, a .zip pack, or the folder with the game's files.")
                             .setPositiveButton(android.R.string.ok, null).show();
                 } else {
                     startGame();  // game files in place: straight into the game
                 }
             });
         }).start();
+    }
+
+    /** Lets the player choose how to bring the game in: a raw dump, or a ready pack. */
+    private void chooseImport() {
+        if (busy) return;
+        new AlertDialog.Builder(this)
+                .setTitle("Import the game (your own copy)")
+                .setMessage("Choose the folder with your Xbox 360 dump (the files Data0000…) — that is the usual case —"
+                        + " or pick a ready pack file (.zip / .rdpk). The dump is only read, never changed.")
+                .setPositiveButton("Xbox 360 dump…", (dialog, which) -> pick(PICK_FOLDER))
+                .setNeutralButton("Ready pack (.zip / .rdpk)…", (dialog, which) -> pick(PICK_ZIP))
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    /**
+     * Reads the player's Games on Demand dump and packs it straight into
+     * game.rdpk: the dump is never unpacked to disk, and the player's file is
+     * only read, never modified or deleted.
+     */
+    private void importDump(Uri tree) {
+        importDumpWith(() -> SafDump.open(getContentResolver(), tree));
+    }
+
+    /** Test/debug path: import from a folder the app can read directly (no picker). */
+    private void importDumpPath(File folder) {
+        importDumpWith(() -> LocalDump.open(folder));
+    }
+
+    private interface DumpOpener {
+        GodDump open() throws Exception;
+    }
+
+    private void importDumpWith(DumpOpener opener) {
+        android.util.Log.i("RaymanImport", "import started");
+        busy = true;
+        showOptions(false);
+        stateText.setTextColor(CREAM);
+        stateText.setText("Reading the Xbox 360 dump…");
+        metaText.setText("This takes a few minutes; keep the app in the foreground.");
+        progressLine.set(0);
+        final File pack = packFile();
+        final File dir = gameDir();
+        new Thread(() -> {
+            String error = null;
+            DumpImporter.Result result = null;
+            GodDump dump = null;
+            try {
+                dump = opener.open();
+                android.util.Log.i("RaymanImport", "opened dump, size=" + dump.size());
+                result = DumpImporter.importTo(dump, pack, new DumpImporter.Progress() {
+                    private int lastFile = -1;
+
+                    @Override
+                    public void onPhase(String label) {
+                        setStatus(label + "…");
+                    }
+
+                    @Override
+                    public void onBytes(long done, long total) {
+                        runOnUiThread(() -> progressLine.set(total <= 0 ? 0 : (float) done / total));
+                    }
+
+                    @Override
+                    public void onFile(String path, int index, int total) {
+                        if (index == lastFile) return;
+                        lastFile = index;
+                        setStatus("Packing " + index + "/" + total + " — " + path);
+                    }
+                });
+            } catch (Exception e) {
+                android.util.Log.e("RaymanImport", "failed", e);
+                error = e.getMessage() == null ? e.toString() : e.getMessage();
+            } finally {
+                if (dump != null) {
+                    try {
+                        dump.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            final String message = error;
+            final DumpImporter.Result done = result;
+            runOnUiThread(() -> {
+                progressLine.set(-1);
+                busy = false;
+                refresh();
+                if (message != null) {
+                    deleteQuietly(new File(pack.getPath() + ".part"));
+                    new AlertDialog.Builder(this).setMessage("Import failed: " + message)
+                            .setPositiveButton(android.R.string.ok, null).show();
+                } else if (!done.supportedBuild) {
+                    new AlertDialog.Builder(this)
+                            .setMessage("This dump is a different build of the game.\n\n"
+                                    + "Its default.xex is " + done.xexSha256 + ", while this app's code was built from "
+                                    + DumpImporter.EXPECTED_XEX + ". The game will not run with it.\n\n"
+                                    + "Keep the pack anyway?")
+                            .setPositiveButton("Keep", null)
+                            .setNegativeButton("Delete", (d, w) -> {
+                                deleteQuietly(pack);
+                                refresh();
+                            })
+                            .show();
+                } else {
+                    deleteUnpacked(dir, pack);
+                    String size = String.format(java.util.Locale.US, "%.2f GB", done.packBytes / 1073741824.0);
+                    new AlertDialog.Builder(this)
+                            .setTitle("Game files are ready")
+                            .setMessage(done.files + " files packed into game.rdpk (" + size + ", " + done.uniqueRuns
+                                    + " unique pieces). The unpacked files were not kept and your dump was not modified.")
+                            .setPositiveButton("Play", (d, w) -> startGame())
+                            .setNeutralButton("Later", null)
+                            .show();
+                }
+            });
+        }).start();
+    }
+
+    /** Removes unpacked game files, keeping the compact pack: only app-owned files. */
+    private void deleteUnpacked(File dir, File pack) {
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            if (child.getAbsolutePath().equals(pack.getAbsolutePath())) continue;
+            deleteRecursively(child);
+        }
+    }
+
+    private void deleteRecursively(File file) {
+        File[] children = file.listFiles();
+        if (children != null) for (File child : children) deleteRecursively(child);
+        deleteQuietly(file);
+    }
+
+    private void deleteQuietly(File file) {
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
     }
 
     private void setStatus(String s) {
